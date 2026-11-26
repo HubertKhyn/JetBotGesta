@@ -67,6 +67,23 @@ Na JetBotovi dostupné viditelné složky jsou záměrně omezené. `pc/`,
 `notebooks/`, `tests/`, `docs/` a kořenové soubory se po `git pull` do jeho
 pracovního stromu automaticky **nerozbalí**. Zůstávají ale v Git repozitáři.
 
+Původní vzory `/*`, `!/*/`, `/jetbot/`, `/common/` po přidání `.gitignore` a
+`pyproject.toml` neočekávaně ponechaly tyto kořenové soubory rozbalené.
+V izolovaném checkoutu s Gitem 2.17.1 byly ověřeny funkční non-cone vzory:
+
+```gitignore
+/common/**
+/jetbot/**
+```
+
+Vyloučení konkrétního adresáře pomocí `!/docs/` společně s `/*` mělo opačný
+efekt a právě `docs/` vybralo. Proto vzory explicitně uvádějí pouze požadované
+soubory. Při opravě byly po kontrole čistého stavu z pohledu pracovního stromu
+odebrány trackované soubory mimo výběr pomocí `git read-tree --reset -u HEAD`,
+nikoli `git reset --hard` ani `git clean -fd`. Při dalších pokusech o změnu
+pravidel nejdřív ověř jejich výsledek v dočasném checkoutu; změna textu vzorů
+nemusí sama odstranit předchozí položky indexu z pracovního stromu.
+
 > **Důsledek pro tento dokument:** `docs/JETBOT_WORKFLOW.md` bude po commitu a
 > push dostupný na PC a v Git historii JetBota, ne jako běžný soubor v jeho
 > sparse pracovním stromu.

@@ -66,6 +66,41 @@ python3 pc/sender.py 10.251.168.130 --command FORWARD --speed 2 --forever
 Při `--forever` `Ctrl+C` ukončí cyklus a odešle tři pakety `STOP`. Pokud PC
 spadne nebo zmizí síť, JetBot zastaví watchdogem za 500 ms.
 
+## Ověřený přenos PC → JetBot
+
+Dne 2026-11-26 proběhl skutečný síťový test z PC `10.251.168.158` na JetBota
+`10.251.168.130` přes SSH spuštěný simulovaný přijímač na dočasném UDP portu
+55005. Výchozí port 5005 nebyl během testu nijak měněn jako služba.
+
+JetBotův Python 3.6.9 spustil `jetbot/receiver.py` bez hardwarového importu.
+Log potvrdil hodnoty simulovaného výstupu:
+
+```text
+State LEFT speed=1 -> left=0.15 right=0.40 (received valid command)
+Discarded invalid packet ...: Invalid speed for command FORWARD.
+State STOP speed=None -> left=0.00 right=0.00 (watchdog timeout after 0.500 s)
+State STOP speed=None -> left=0.00 right=0.00 (explicit STOP ...)
+State RIGHT speed=1 -> left=0.40 right=0.15 (received valid command)
+```
+
+Kromě záměrně neplatného paketu typu `speed=999` a watchdogu byla vyzkoušena
+i kombinace `LEFT`, explicitní `STOP` a následný `RIGHT`. Při kontrolovaném
+`SIGINT` po dokončení testu vzniklo `Drive STOP requested directly`, proces
+skončil a testovací port byl uvolněný.
+
+> Při spouštění Pythonu jako shell background job je potřeba znát rozdíl od
+> interaktivního `Ctrl+C`: shell může procesu nastavit ignorování `SIGINT`.
+> Jednoduchý `python ... &` proto není spolehlivý test ukončení. Nezávislý
+> timeout/watchdog zůstává nutný i bez tohoto omezení. Použitý testovací
+> démon s `start-stop-daemon` měl správné zpracování `SIGINT`.
+
+UDP nepřináší samo o sobě potvrzení doručení; o přijetí tady informuje pouze
+lokální log přijímače. `CommandSender`
+po korektním `SIGINT` pošle tři `STOP` i při kombinaci `--forever
+--no-auto-stop`. Pro konečný test s `--no-auto-stop` příkaz záměrně aktuální
+pohybový povel dále neopakuje; ukončení nechá na watchdogu (bez explicitního
+`STOP`).
+
 ## Integrace rozpoznávání gest osoby B
 
 Program na PC nesmí vytvářet novou relaci pro každý snímek. Vytvoří jeden
@@ -108,3 +143,15 @@ zvlášť, teprve po výslovném souhlasu s aktivací motorů.
 Přepnutí `STOP` není spolehlivě potvrzeno UDP. Tři opakování snižují pravděpodobnost
 ztráty, negarantují doručení. Kdyby byl potřeba potvrzovaný přenos, musí se
 protokol rozšířit, nikoli pouze zvýšit počet opakování.
+
+Na JetBotovi nejsou v pracovním stromu `tests/` kvůli sparse-checkoutu. Pro
+ověření Pythonu 3.6 se testy spouštějí z dočasného úplného Git archivu mimo
+`~/JetBotGesta`, nikoli vytvářením druhého trvalého klonu. Do dočasného
+adresáře tedy patří i případné zápisy Python cache; po kontrole jej odstraň. V samotném checkoutu lze moduly zkontrolovat takto:
+
+```bash
+cd /home/jetbot/JetBotGesta
+PYTHONDONTWRITEBYTECODE=1 python3 jetbot/receiver.py --help
+```
+
+Tím se předejde zbytečnému zanechání `__pycache__` v čistém vzdáleném checkoutu.
