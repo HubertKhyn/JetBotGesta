@@ -1,9 +1,12 @@
+import math
 import socket
 import unittest
+from types import SimpleNamespace
 
 from common.protocol import Command, CommandName, decode_packet
 from jetbot.controller import STOP, TURN_SPEED, MotorSpeeds
 from jetbot.receiver import CommandReceiver
+from pc.landmarks import normalize_landmarks
 from pc.run import GestureCommander, GestureSmoother, gesture_to_command, parse_arguments
 from pc.sender import CommandSender
 
@@ -128,6 +131,55 @@ class GestureRunTests(unittest.TestCase):
         self.assertEqual(args.port, 55005)
         self.assertEqual(args.camera, 2)
         self.assertTrue(args.no_display)
+
+    def test_normalize_landmarks_is_aspect_ratio_scale_and_translation_invariant(self):
+        # Same physical hand shape in pixel coordinates placed inside a portrait
+        # (1088x1920) frame vs a shifted/scaled landscape (1280x720) webcam frame.
+        base_px = [(100.0, 200.0, 0.0), (140.0, 120.0, -10.0), (160.0, 40.0, -20.0)]
+
+        def make_landmarks(points_px, width, height):
+            return SimpleNamespace(
+                landmark=[
+                    SimpleNamespace(x=px / width, y=py / height, z=pz / width)
+                    for px, py, pz in points_px
+                ]
+            )
+
+        portrait = make_landmarks(base_px, 1088, 1920)
+        landscape_shifted_scaled = make_landmarks(
+            [(px * 1.5 + 300.0, py * 1.5 + 50.0, pz * 1.5 - 5.0) for px, py, pz in base_px],
+            1280,
+            720,
+        )
+        vec_portrait = normalize_landmarks(portrait, 1088, 1920)
+        vec_landscape = normalize_landmarks(landscape_shifted_scaled, 1280, 720)
+        self.assertEqual(len(vec_portrait), 9)
+        for a, b in zip(vec_portrait, vec_landscape):
+            self.assertAlmostEqual(a, b, places=5)
+
+    def test_normalize_landmarks_preserves_unit_scale_under_45_degree_rotation(self):
+        # A 45-degree tilt must keep the maximum Euclidean distance normalized to 1.
+        angle = math.radians(45.0)
+        rotated = SimpleNamespace(
+            landmark=[
+                SimpleNamespace(x=0.5, y=0.5, z=0.0),
+                SimpleNamespace(
+                    x=0.5 + 0.2 * math.cos(angle),
+                    y=0.5 - 0.2 * math.sin(angle),
+                    z=0.0,
+                ),
+            ]
+        )
+        vec = normalize_landmarks(rotated, 1000, 1000)
+        dist = math.sqrt(vec[3] ** 2 + vec[4] ** 2 + vec[5] ** 2)
+        self.assertAlmostEqual(dist, 1.0, places=4)
+
+    def test_normalize_landmarks_rejects_invalid_dimensions(self):
+        sample = SimpleNamespace(landmark=[SimpleNamespace(x=0.5, y=0.5, z=0.0)])
+        with self.assertRaises(ValueError):
+            normalize_landmarks(sample, 0, 480)
+        with self.assertRaises(ValueError):
+            normalize_landmarks(sample, 640, -1)
 
 
 if __name__ == "__main__":

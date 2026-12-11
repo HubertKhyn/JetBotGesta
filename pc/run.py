@@ -20,6 +20,7 @@ if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
 from common.protocol import DEFAULT_PORT, Command, CommandName  # noqa: E402
+from pc.landmarks import normalize_landmarks  # noqa: E402
 from pc.sender import CommandSender, positive_number  # noqa: E402
 
 LOGGER = logging.getLogger("pc.run")
@@ -104,15 +105,6 @@ class GestureCommander(object):
         self._last_sent_at = now
 
 
-def normalize_landmarks(hand_landmarks):
-    import numpy as np
-
-    pts = np.array([[p.x, p.y, p.z] for p in hand_landmarks.landmark])
-    pts -= pts[0]
-    pts /= np.max(np.abs(pts)) + 1e-6
-    return pts.flatten()
-
-
 def _validate_port(value):
     port = int(value)
     if not 1 <= port <= 65535:
@@ -154,6 +146,7 @@ def run_webcam(arguments):
     import cv2
     import joblib
     import mediapipe as mp
+    import numpy as np
 
     model_path = arguments.model.expanduser().resolve()
     if not model_path.is_file():
@@ -183,15 +176,21 @@ def run_webcam(arguments):
                     break
 
                 frame = cv2.flip(frame, 1)
+                frame_height, frame_width = frame.shape[:2]
                 result = hands.process(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
 
                 confidence = 0.0
+                predicted_label = "no-hand"
                 if result.multi_hand_landmarks:
-                    features = normalize_landmarks(result.multi_hand_landmarks[0]).reshape(1, -1)
+                    features = np.asarray(
+                        normalize_landmarks(result.multi_hand_landmarks[0], frame_width, frame_height),
+                        dtype=np.float32,
+                    ).reshape(1, -1)
                     probs = clf.predict_proba(features)[0]
                     best_idx = int(probs.argmax())
                     confidence = float(probs[best_idx])
-                    raw_label = LABELS[best_idx] if confidence > arguments.confidence else "stop"
+                    predicted_label = LABELS[best_idx]
+                    raw_label = predicted_label if confidence > arguments.confidence else "stop"
                     if raw_label == "none":
                         raw_label = "stop"
                 else:
@@ -202,19 +201,12 @@ def run_webcam(arguments):
                 commander.update(command)
 
                 if not arguments.no_display:
-                    status_text = "{0} ({1:.2f}) -> {2}".format(
-                        stable_label, confidence, command.name.value
+                    status_text = "CMD: {0} | stable={1}".format(command.name.value, stable_label)
+                    raw_text = "raw={0} ({1:.2f}) | UDP {2}:{3} (q=quit)".format(
+                        predicted_label, confidence, arguments.host, arguments.port
                     )
-                    cv2.putText(frame, status_text, (10, 40), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 255, 0), 2)
-                    cv2.putText(
-                        frame,
-                        "UDP {0}:{1} (q = quit)".format(arguments.host, arguments.port),
-                        (10, 75),
-                        cv2.FONT_HERSHEY_SIMPLEX,
-                        0.6,
-                        (255, 255, 0),
-                        1,
-                    )
+                    cv2.putText(frame, status_text, (10, 38), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 255, 0), 2)
+                    cv2.putText(frame, raw_text, (10, 72), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 0), 1)
                     cv2.imshow("JetBot gesture control (UDP)", frame)
                     if cv2.waitKey(1) & 0xFF == ord("q"):
                         break
