@@ -1,22 +1,27 @@
 #!/usr/bin/env python3
-"""Receive UDP commands and simulate motor outputs without hardware access.
+"""Receive UDP commands and control JetBot motors (dry-run by default).
 
 Run from the repository root: python3 jetbot/receiver.py
-The program is intentionally dry-run only. It has no motor implementation.
+Pass --hardware only inside the JetBot environment when ready to drive motors.
 """
 
 import argparse
 import logging
 import math
+import signal
 import socket
 import sys
+import threading
 import time
 from pathlib import Path
 
-# Bootstrap imports only when running as a script. With Python 3.6 namespace
-# directories (no jetbot/__init__.py), "from jetbot import Robot" stays usable
-# for official hardware after removing the repository root from sys.path.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+# Bootstrap imports only when running as a script. Importing sibling controller
+# directly when __package__ is empty avoids triggering a "jetbot" package lookup
+# that would collide with NVIDIA's installed "jetbot" package in --hardware mode.
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+_REPO_ROOT = str(Path(__file__).resolve().parents[1])
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
 
 from common.protocol import (  # noqa: E402
     DEFAULT_PORT,
@@ -26,9 +31,19 @@ from common.protocol import (  # noqa: E402
     ProtocolError,
     decode_packet,
 )
-from jetbot.controller import DryRunDrive, motor_speeds  # noqa: E402
+
+if __package__:
+    from .controller import DryRunDrive, JetBotDrive, motor_speeds  # noqa: E402
+else:
+    if _SCRIPT_DIR not in sys.path:
+        sys.path.insert(0, _SCRIPT_DIR)
+    from controller import DryRunDrive, JetBotDrive, motor_speeds  # noqa: E402
 
 LOGGER = logging.getLogger("jetbot.receiver")
+
+
+class _TerminationSignal(BaseException):
+    """Internal signal exception so finally always stops the motors."""
 
 
 class CommandReceiver(object):
@@ -156,10 +171,14 @@ def validate_port(value):
 
 
 def parse_arguments(argv=None):
-    parser = argparse.ArgumentParser(description="Dry-run receiver: simulate motors; never control hardware.")
+    parser = argparse.ArgumentParser(
+        description="UDP command receiver with watchdog fail-safe (dry-run by default)."
+    )
     parser.add_argument("--host", default="0.0.0.0", help="Listen address; default: all interfaces")
     parser.add_argument("--port", type=validate_port, default=DEFAULT_PORT)
     parser.add_argument("--watchdog", type=validate_watchdog, default=0.5, metavar="SECONDS")
+    parser.add_argument("--hardware", action="store_true",
+                        help="Control real NVIDIA jetbot.Robot motors instead of dry-run simulation")
     parser.add_argument("--allow-legacy", action="store_true",
                         help="DEBUG ONLY: accept plain-text STOP; movement is still rejected")
     return parser.parse_args(argv)
@@ -167,7 +186,9 @@ def parse_arguments(argv=None):
 
 def run(argv=None, sock=None, receiver=None, poll_seconds=0.05):
     arguments = parse_arguments(argv)
-    receiver = receiver or CommandReceiver(DryRunDrive(), arguments.watchdog)
+    if receiver is None:
+        drive = JetBotDrive() if arguments.hardware else DryRunDrive()
+        receiver = CommandReceiver(drive, arguments.watchdog)
     sock = sock or socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     if not math.isfinite(poll_seconds) or poll_seconds <= 0:
         raise ValueError("Poll interval must be a finite positive number.")
@@ -176,8 +197,18 @@ def run(argv=None, sock=None, receiver=None, poll_seconds=0.05):
     if sock.getsockname()[1] == 0:
         sock.bind((arguments.host, arguments.port))
     sock.settimeout(poll_seconds)
-    LOGGER.info("Ready: DRY-RUN ONLY, listening on udp://%s:%d, watchdog %.2fs.",
-                sock.getsockname()[0], sock.getsockname()[1], arguments.watchdog)
+    mode = "HARDWARE MOTORS ENABLED" if arguments.hardware else "DRY-RUN ONLY"
+    LOGGER.info("Ready: %s, listening on udp://%s:%d, watchdog %.2fs.",
+                mode, sock.getsockname()[0], sock.getsockname()[1], arguments.watchdog)
+
+    previous_sigterm = None
+    installed_sigterm = False
+    if threading.current_thread() is threading.main_thread() and hasattr(signal, "SIGTERM"):
+        def _handle_sigterm(signum, frame):
+            raise _TerminationSignal()
+        previous_sigterm = signal.signal(signal.SIGTERM, _handle_sigterm)
+        installed_sigterm = True
+
     try:
         while True:
             try:
@@ -191,7 +222,11 @@ def run(argv=None, sock=None, receiver=None, poll_seconds=0.05):
             receiver.check_timeout()
     except KeyboardInterrupt:
         LOGGER.info("Keyboard interrupt: stopping.")
+    except _TerminationSignal:
+        LOGGER.info("Termination signal received: stopping.")
     finally:
+        if installed_sigterm:
+            signal.signal(signal.SIGTERM, previous_sigterm)
         receiver.stop()
         sock.close()
     return 0

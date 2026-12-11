@@ -13,8 +13,8 @@ protocol, version, session, sequence, command, speed
 ```
 
 Příkazy jsou `FORWARD` s rychlostí `1` nebo `2`, `BACKWARD`, `LEFT`, `RIGHT`
-s rychlostí `1`, a `STOP` bez rychlosti. Levé a pravé zatáčení je obloukem
-vpřed. Paket má nejvýše 512 bajtů; port 5005 je výchozí.
+s rychlostí `1`, a `STOP` bez rychlosti. Levé a pravé zatáčení je pomalá plynulá
+rotace na místě (`±0.15`). Paket má nejvýše 512 bajtů; port 5005 je výchozí.
 
 Aktuální povel se opakuje zhruba každých 100 ms. Při výpadku platných paketů
 přijímač po 500 ms zastaví simulované motory. Relace a rostoucí sekvence

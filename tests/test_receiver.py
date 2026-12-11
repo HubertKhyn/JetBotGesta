@@ -1,8 +1,13 @@
+import os
+import subprocess
+import sys
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import Mock
 
 from common.protocol import Command, CommandName, Envelope, new_session_id
-from jetbot.controller import STOP, DryRunDrive, MotorSpeeds, motor_speeds
+from jetbot.controller import STOP, TURN_SPEED, DryRunDrive, JetBotDrive, MotorSpeeds, motor_speeds
 from jetbot.receiver import CommandReceiver, run
 
 
@@ -31,18 +36,61 @@ class RecordingDrive(object):
 
 
 class ControlSurfaceTests(unittest.TestCase):
-    def test_motor_mapping_turns_as_forward_arc(self):
+    def test_motor_mapping_turns_in_place_slowly(self):
         self.assertEqual(motor_speeds(Command(CommandName.FORWARD, 1)), MotorSpeeds(0.25, 0.25))
         self.assertEqual(motor_speeds(Command(CommandName.FORWARD, 2)), MotorSpeeds(0.50, 0.50))
         self.assertEqual(motor_speeds(Command(CommandName.BACKWARD, 1)), MotorSpeeds(-0.25, -0.25))
-        self.assertEqual(motor_speeds(Command(CommandName.LEFT, 1)), MotorSpeeds(0.15, 0.40))
-        self.assertEqual(motor_speeds(Command(CommandName.RIGHT, 1)), MotorSpeeds(0.40, 0.15))
+        self.assertEqual(motor_speeds(Command(CommandName.LEFT, 1)), MotorSpeeds(-TURN_SPEED, TURN_SPEED))
+        self.assertEqual(motor_speeds(Command(CommandName.RIGHT, 1)), MotorSpeeds(TURN_SPEED, -TURN_SPEED))
+        self.assertLessEqual(TURN_SPEED, 0.2)
         self.assertEqual(motor_speeds(Command(CommandName.STOP, None)), STOP)
 
     def test_dry_run_has_no_hardware_dependency_and_initializes_safely(self):
         drive = DryRunDrive()
         drive.stop()
         self.assertEqual(drive._speeds, STOP)
+
+    def test_hardware_drive_deduplicates_motion_and_always_stops(self):
+        robot = Mock()
+        drive = JetBotDrive(robot=robot)
+        drive.set_motors(MotorSpeeds(-TURN_SPEED, TURN_SPEED))
+        drive.set_motors(MotorSpeeds(-TURN_SPEED, TURN_SPEED))
+        robot.set_motors.assert_called_once_with(-TURN_SPEED, TURN_SPEED)
+        drive.set_motors(STOP)
+        drive.set_motors(STOP)
+        self.assertEqual(robot.stop.call_count, 1)
+        # Explicit stop() must always reach hardware even when already stopped.
+        drive.stop()
+        self.assertEqual(robot.stop.call_count, 2)
+
+    def test_receiver_script_loads_official_jetbot_package_without_shadowing(self):
+        repo_root = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as tmpdir:
+            pkg_dir = Path(tmpdir) / "jetbot"
+            pkg_dir.mkdir()
+            (pkg_dir / "__init__.py").write_text(
+                "class Robot:\n"
+                "    def set_motors(self, left, right): pass\n"
+                "    def stop(self): pass\n",
+                encoding="utf-8",
+            )
+            env = dict(os.environ)
+            env["PYTHONPATH"] = tmpdir
+            script = (
+                "import sys; sys.path.insert(0, {script_dir!r}); "
+                "sys.path.insert(0, {repo_root!r}); "
+                "import receiver; drive = receiver.JetBotDrive(); drive.stop()"
+            ).format(script_dir=str(repo_root / "jetbot"), repo_root=str(repo_root))
+            result = subprocess.run(
+                [sys.executable, "-c", script],
+                cwd=str(repo_root),
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                universal_newlines=True,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, msg=result.stderr)
 
     def test_receiver_initialization_directly_requests_stop(self):
         drive = RecordingDrive()
