@@ -10,7 +10,10 @@ import argparse
 import logging
 import math
 import sys
+import threading
 import time
+import urllib.error
+import urllib.request
 from collections import Counter, deque
 from pathlib import Path
 
@@ -26,10 +29,14 @@ from pc.sender import CommandSender, positive_number  # noqa: E402
 LOGGER = logging.getLogger("pc.run")
 
 DEFAULT_HOST = "10.251.168.130"
+DEFAULT_CAMERA_STREAM_PORT = 8080
 DEFAULT_MODEL_PATH = _SCRIPT_DIR / "gesture_model.joblib"
 LABELS = ("forward", "backward", "left", "right", "none")
 STOP_COMMAND = Command(CommandName.STOP, None)
 STOP_BURST_COUNT = 3
+_JPEG_SOI = b"\xff\xd8"
+_JPEG_EOI = b"\xff\xd9"
+_MAX_STREAM_BUFFER_BYTES = 2 * 1024 * 1024
 
 LABEL_TO_COMMAND = {
     "forward": Command(CommandName.FORWARD, 1),
@@ -135,6 +142,143 @@ class GestureCommander(object):
         self._last_sent_at = now
 
 
+def resolve_jetbot_camera_url(value, host):
+    """Resolve --jetbot-camera ('auto' -> http://<host>:8080/stream.mjpg)."""
+    if value is None:
+        return None
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    if cleaned.lower() == "auto":
+        return "http://{0}:{1}/stream.mjpg".format(host, DEFAULT_CAMERA_STREAM_PORT)
+    if not (cleaned.startswith("http://") or cleaned.startswith("https://")):
+        raise ValueError("JetBot camera URL must be 'auto' or start with http:// or https://.")
+    return cleaned
+
+
+class MjpegStreamReader(object):
+    """Background MJPEG reader keeping only the newest frame without blocking."""
+
+    def __init__(self, url, decoder=None, timeout=3.0, reconnect_delay=1.0, clock=time.monotonic):
+        self.url = url
+        self._decoder = decoder
+        self._timeout = timeout
+        self._reconnect_delay = reconnect_delay
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._stop_event = threading.Event()
+        self._latest_frame = None
+        self._last_frame_at = None
+        self._status = "connecting..."
+        self._active_response = None
+        self._thread = threading.Thread(target=self._run, name="jetbot-fpv-reader", daemon=True)
+
+    def start(self):
+        self._thread.start()
+
+    def stop(self):
+        self._stop_event.set()
+        response = self._active_response
+        if response is not None:
+            try:
+                response.close()
+            except Exception:
+                pass
+        if self._thread.is_alive():
+            self._thread.join(timeout=2.0)
+
+    def get_frame(self, max_age=2.0):
+        with self._lock:
+            frame = self._latest_frame
+            last_at = self._last_frame_at
+            status = self._status
+        if frame is None or last_at is None:
+            return None, status
+        if (self._clock() - last_at) > max_age:
+            return None, "signal stale..."
+        return frame, status
+
+    def _set_status(self, status):
+        with self._lock:
+            self._status = status
+
+    def _store_jpeg(self, jpeg_bytes):
+        if self._decoder is not None:
+            decoded = self._decoder(jpeg_bytes)
+            if decoded is None:
+                return
+            item = decoded
+        else:
+            item = jpeg_bytes
+        with self._lock:
+            self._latest_frame = item
+            self._last_frame_at = self._clock()
+            self._status = "live"
+
+    def _run(self):
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        while not self._stop_event.is_set():
+            self._set_status("connecting...")
+            buf = bytearray()
+            try:
+                with opener.open(self.url, timeout=self._timeout) as response:
+                    self._active_response = response
+                    while not self._stop_event.is_set():
+                        chunk = response.read(4096)
+                        if not chunk:
+                            break
+                        buf.extend(chunk)
+                        if len(buf) > _MAX_STREAM_BUFFER_BYTES:
+                            buf.clear()
+                            continue
+                        latest_jpeg = None
+                        while True:
+                            start = buf.find(_JPEG_SOI)
+                            if start == -1:
+                                if len(buf) > 2:
+                                    del buf[:-2]
+                                break
+                            end = buf.find(_JPEG_EOI, start + 2)
+                            if end == -1:
+                                if start > 0:
+                                    del buf[:start]
+                                break
+                            latest_jpeg = bytes(buf[start:end + 2])
+                            del buf[:end + 2]
+                        if latest_jpeg is not None:
+                            self._store_jpeg(latest_jpeg)
+            except (urllib.error.URLError, OSError, ValueError) as error:
+                if not self._stop_event.is_set():
+                    LOGGER.debug("JetBot camera stream error (%s): %s", self.url, error)
+                    self._set_status("reconnecting...")
+            finally:
+                self._active_response = None
+            if not self._stop_event.is_set():
+                self._stop_event.wait(self._reconnect_delay)
+
+
+def _compose_side_by_side(cv2, np, webcam_frame, fpv_frame, fpv_status):
+    target_h = webcam_frame.shape[0]
+    if fpv_frame is not None and fpv_frame.size > 0:
+        src_h, src_w = fpv_frame.shape[:2]
+        target_w = max(1, int(round(src_w * (float(target_h) / float(src_h)))))
+        right_panel = cv2.resize(fpv_frame, (target_w, target_h), interpolation=cv2.INTER_LINEAR)
+        cv2.putText(right_panel, "JetBot FPV", (10, 32), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 255), 2)
+    else:
+        target_w = max(320, int(round(target_h * 4.0 / 3.0)))
+        right_panel = np.zeros((target_h, target_w, 3), dtype=np.uint8)
+        cv2.putText(
+            right_panel,
+            "JetBot FPV: {0}".format(fpv_status),
+            (20, target_h // 2),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.7,
+            (180, 180, 180),
+            2,
+        )
+    return np.hstack((webcam_frame, right_panel))
+
+
 def _validate_port(value):
     port = int(value)
     if not 1 <= port <= 65535:
@@ -170,6 +314,8 @@ def parse_arguments(argv=None):
                         help="Majority-vote smoothing window length (default: 7)")
     parser.add_argument("--armed", action="store_true",
                         help="Start ARMED immediately (default in GUI mode is safe DISARMED; toggle with Space)")
+    parser.add_argument("--jetbot-camera", default=None, metavar="URL|auto",
+                        help="Show JetBot MJPEG FPV side-by-side ('auto' uses http://<host>:8080/stream.mjpg)")
     parser.add_argument("--no-display", action="store_true", help="Run without OpenCV preview window")
     return parser.parse_args(argv)
 
@@ -180,6 +326,7 @@ def run_webcam(arguments):
     import mediapipe as mp
     import numpy as np
 
+    fpv_url = resolve_jetbot_camera_url(arguments.jetbot_camera, arguments.host)
     model_path = arguments.model.expanduser().resolve()
     if not model_path.is_file():
         raise FileNotFoundError("Gesture model not found: {0}".format(model_path))
@@ -192,6 +339,16 @@ def run_webcam(arguments):
     if not cap.isOpened():
         hands.close()
         raise RuntimeError("Could not open camera index {0}.".format(arguments.camera))
+
+    fpv_reader = None
+    if fpv_url is not None and not arguments.no_display:
+        def _decode_jpeg(jpeg_bytes):
+            arr = np.frombuffer(jpeg_bytes, dtype=np.uint8)
+            return cv2.imdecode(arr, cv2.IMREAD_COLOR)
+
+        fpv_reader = MjpegStreamReader(fpv_url, decoder=_decode_jpeg)
+        fpv_reader.start()
+        LOGGER.info("JetBot FPV viewer enabled: %s", fpv_url)
 
     initial_armed = arguments.armed or arguments.no_display
     with CommandSender(arguments.host, arguments.port) as sender:
@@ -246,7 +403,12 @@ def run_webcam(arguments):
                     )
                     cv2.putText(frame, status_text, (10, 38), cv2.FONT_HERSHEY_SIMPLEX, 0.85, status_color, 2)
                     cv2.putText(frame, raw_text, (10, 72), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 0), 1)
-                    cv2.imshow("JetBot gesture control (UDP)", frame)
+                    if fpv_reader is not None:
+                        fpv_frame, fpv_status = fpv_reader.get_frame()
+                        display_frame = _compose_side_by_side(cv2, np, frame, fpv_frame, fpv_status)
+                    else:
+                        display_frame = frame
+                    cv2.imshow("JetBot gesture control (UDP)", display_frame)
                     key = cv2.waitKey(1) & 0xFF
                     if key == ord("q"):
                         break
@@ -258,6 +420,8 @@ def run_webcam(arguments):
             LOGGER.info("Keyboard interrupt: stopping.")
         finally:
             commander.send_stop()
+            if fpv_reader is not None:
+                fpv_reader.stop()
             cap.release()
             hands.close()
             if not arguments.no_display:
