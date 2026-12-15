@@ -58,11 +58,21 @@ class GestureSmoother(object):
         self._history.append(label)
         return Counter(self._history).most_common(1)[0][0]
 
+    def reset(self):
+        self._history.clear()
+
 
 class GestureCommander(object):
     """Translate frame-rate gesture commands into UDP heartbeat traffic."""
 
-    def __init__(self, sender, heartbeat_interval=0.1, stop_burst=STOP_BURST_COUNT, clock=time.monotonic):
+    def __init__(
+        self,
+        sender,
+        heartbeat_interval=0.1,
+        stop_burst=STOP_BURST_COUNT,
+        clock=time.monotonic,
+        armed=True,
+    ):
         if not math.isfinite(heartbeat_interval) or heartbeat_interval <= 0:
             raise ValueError("Heartbeat interval must be a finite positive number.")
         if stop_burst < 1:
@@ -71,27 +81,47 @@ class GestureCommander(object):
         self._heartbeat_interval = heartbeat_interval
         self._stop_burst = stop_burst
         self._clock = clock
+        self._armed = bool(armed)
         self._last_command = STOP_COMMAND
         self._last_sent_at = None
+
+    @property
+    def armed(self):
+        return self._armed
 
     @property
     def last_command(self):
         return self._last_command
 
+    def set_armed(self, armed, now=None):
+        """Enable or disable motion output; disarming immediately sends STOP."""
+        armed = bool(armed)
+        if self._armed and not armed:
+            self._armed = False
+            self.send_stop(now=now)
+        else:
+            self._armed = armed
+        return self._armed
+
+    def toggle_armed(self, now=None):
+        """Toggle ARMED/DISARMED state and return the new armed flag."""
+        return self.set_armed(not self._armed, now=now)
+
     def update(self, command, now=None):
         """Send immediately on transitions and periodically during movement."""
         now = self._clock() if now is None else now
-        if command.name == CommandName.STOP:
+        effective_command = command if self._armed else STOP_COMMAND
+        if effective_command.name == CommandName.STOP:
             if self._last_command.name != CommandName.STOP:
                 self.send_stop(now=now)
                 return True
             return False
 
-        changed = command != self._last_command
+        changed = effective_command != self._last_command
         due = self._last_sent_at is None or (now - self._last_sent_at) >= self._heartbeat_interval
         if changed or due:
-            self._sender.send(command)
-            self._last_command = command
+            self._sender.send(effective_command)
+            self._last_command = effective_command
             self._last_sent_at = now
             return True
         return False
@@ -138,6 +168,8 @@ def parse_arguments(argv=None):
                         help="Minimum classifier probability (default: 0.8)")
     parser.add_argument("--window", type=_validate_window, default=7,
                         help="Majority-vote smoothing window length (default: 7)")
+    parser.add_argument("--armed", action="store_true",
+                        help="Start ARMED immediately (default in GUI mode is safe DISARMED; toggle with Space)")
     parser.add_argument("--no-display", action="store_true", help="Run without OpenCV preview window")
     return parser.parse_args(argv)
 
@@ -161,11 +193,13 @@ def run_webcam(arguments):
         hands.close()
         raise RuntimeError("Could not open camera index {0}.".format(arguments.camera))
 
+    initial_armed = arguments.armed or arguments.no_display
     with CommandSender(arguments.host, arguments.port) as sender:
-        commander = GestureCommander(sender, heartbeat_interval=arguments.interval)
+        commander = GestureCommander(sender, heartbeat_interval=arguments.interval, armed=initial_armed)
         LOGGER.info(
-            "Streaming UDP gestures to %s:%d (session %s, interval %.2fs).",
+            "Streaming UDP gestures to %s:%d (session %s, interval %.2fs, state=%s).",
             arguments.host, arguments.port, sender.session, arguments.interval,
+            "ARMED" if commander.armed else "DISARMED (press Space in preview window to ARM)",
         )
         try:
             while True:
@@ -201,15 +235,25 @@ def run_webcam(arguments):
                 commander.update(command)
 
                 if not arguments.no_display:
-                    status_text = "CMD: {0} | stable={1}".format(command.name.value, stable_label)
-                    raw_text = "raw={0} ({1:.2f}) | UDP {2}:{3} (q=quit)".format(
+                    if commander.armed:
+                        status_text = "ARMED | CMD: {0} | stable={1}".format(command.name.value, stable_label)
+                        status_color = (0, 255, 0)
+                    else:
+                        status_text = "DISARMED (Space=ARM) | preview={0}".format(stable_label)
+                        status_color = (0, 0, 255)
+                    raw_text = "raw={0} ({1:.2f}) | UDP {2}:{3} (Space=ARM/DISARM, q=quit)".format(
                         predicted_label, confidence, arguments.host, arguments.port
                     )
-                    cv2.putText(frame, status_text, (10, 38), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 255, 0), 2)
-                    cv2.putText(frame, raw_text, (10, 72), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 0), 1)
+                    cv2.putText(frame, status_text, (10, 38), cv2.FONT_HERSHEY_SIMPLEX, 0.85, status_color, 2)
+                    cv2.putText(frame, raw_text, (10, 72), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 0), 1)
                     cv2.imshow("JetBot gesture control (UDP)", frame)
-                    if cv2.waitKey(1) & 0xFF == ord("q"):
+                    key = cv2.waitKey(1) & 0xFF
+                    if key == ord("q"):
                         break
+                    if key == ord(" "):
+                        is_armed = commander.toggle_armed()
+                        smoother.reset()
+                        LOGGER.info("Control state changed: %s.", "ARMED" if is_armed else "DISARMED (STOP sent)")
         except KeyboardInterrupt:
             LOGGER.info("Keyboard interrupt: stopping.")
         finally:

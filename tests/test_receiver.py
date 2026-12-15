@@ -40,9 +40,11 @@ class ControlSurfaceTests(unittest.TestCase):
         self.assertEqual(motor_speeds(Command(CommandName.FORWARD, 1)), MotorSpeeds(0.25, 0.25))
         self.assertEqual(motor_speeds(Command(CommandName.FORWARD, 2)), MotorSpeeds(0.50, 0.50))
         self.assertEqual(motor_speeds(Command(CommandName.BACKWARD, 1)), MotorSpeeds(-0.25, -0.25))
+        self.assertEqual(TURN_SPEED, 0.10)
         self.assertEqual(motor_speeds(Command(CommandName.LEFT, 1)), MotorSpeeds(-TURN_SPEED, TURN_SPEED))
         self.assertEqual(motor_speeds(Command(CommandName.RIGHT, 1)), MotorSpeeds(TURN_SPEED, -TURN_SPEED))
-        self.assertLessEqual(TURN_SPEED, 0.2)
+        self.assertEqual(motor_speeds(Command(CommandName.LEFT, 1), turn_speed=0.14), MotorSpeeds(-0.14, 0.14))
+        self.assertEqual(motor_speeds(Command(CommandName.RIGHT, 1), turn_speed=0.14), MotorSpeeds(0.14, -0.14))
         self.assertEqual(motor_speeds(Command(CommandName.STOP, None)), STOP)
 
     def test_dry_run_has_no_hardware_dependency_and_initializes_safely(self):
@@ -215,6 +217,11 @@ class ReceiverTests(unittest.TestCase):
         for value in (0, -0.1, float("nan"), float("inf")):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 CommandReceiver(self.drive, watchdog_seconds=value)
+
+    def test_invalid_turn_speed_rejected(self):
+        for value in (0, -0.1, 1.1, float("nan"), float("inf")):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                CommandReceiver(self.drive, turn_speed=value)
 
     def test_poll_interval_cannot_exceed_half_the_watchdog(self):
         receiver = CommandReceiver(RecordingDrive(), watchdog_seconds=0.05, clock=self.clock)

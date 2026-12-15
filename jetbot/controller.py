@@ -17,7 +17,7 @@ class MotorSpeeds(NamedTuple):
 
 
 STOP = MotorSpeeds(0.0, 0.0)
-TURN_SPEED = 0.15
+TURN_SPEED = 0.10
 COMMAND_SPEEDS = {
     (CommandName.FORWARD, 1): MotorSpeeds(0.25, 0.25),
     (CommandName.FORWARD, 2): MotorSpeeds(0.50, 0.50),
@@ -28,7 +28,12 @@ COMMAND_SPEEDS = {
 }
 
 
-def motor_speeds(command):
+def motor_speeds(command, turn_speed=None):
+    if turn_speed is not None:
+        if command.name == CommandName.LEFT and command.speed == 1:
+            return MotorSpeeds(-turn_speed, turn_speed)
+        if command.name == CommandName.RIGHT and command.speed == 1:
+            return MotorSpeeds(turn_speed, -turn_speed)
     return COMMAND_SPEEDS[(command.name, command.speed)]
 
 

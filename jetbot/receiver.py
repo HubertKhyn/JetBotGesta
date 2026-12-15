@@ -33,11 +33,11 @@ from common.protocol import (  # noqa: E402
 )
 
 if __package__:
-    from .controller import DryRunDrive, JetBotDrive, motor_speeds  # noqa: E402
+    from .controller import TURN_SPEED, DryRunDrive, JetBotDrive, motor_speeds  # noqa: E402
 else:
     if _SCRIPT_DIR not in sys.path:
         sys.path.insert(0, _SCRIPT_DIR)
-    from controller import DryRunDrive, JetBotDrive, motor_speeds  # noqa: E402
+    from controller import TURN_SPEED, DryRunDrive, JetBotDrive, motor_speeds  # noqa: E402
 
 LOGGER = logging.getLogger("jetbot.receiver")
 
@@ -49,11 +49,14 @@ class _TerminationSignal(BaseException):
 class CommandReceiver(object):
     """Apply current commands while a single sender maintains a heartbeat."""
 
-    def __init__(self, drive, watchdog_seconds=0.5, clock=time.monotonic):
+    def __init__(self, drive, watchdog_seconds=0.5, clock=time.monotonic, turn_speed=TURN_SPEED):
         if not math.isfinite(watchdog_seconds) or watchdog_seconds <= 0:
             raise ValueError("Watchdog must be a finite positive number.")
+        if not math.isfinite(turn_speed) or not 0.0 < turn_speed <= 1.0:
+            raise ValueError("Turn speed must be a finite number in (0, 1].")
         self.drive = drive
         self.watchdog_seconds = watchdog_seconds
+        self.turn_speed = turn_speed
         self.clock = clock
         self.active_session = None
         self.sender_address = None
@@ -129,7 +132,7 @@ class CommandReceiver(object):
         if not self.timed_out and command.name != CommandName.STOP:
             self.last_contact = now
         self.current = command
-        speeds = motor_speeds(command)
+        speeds = motor_speeds(command, turn_speed=self.turn_speed)
         self.drive.set_motors(speeds)
         LOGGER.info("State %s speed=%s -> left=%.2f right=%.2f (%s)",
                     command.name.value, command.speed,
@@ -170,6 +173,13 @@ def validate_port(value):
     return result
 
 
+def validate_turn_speed(value):
+    result = float(value)
+    if not math.isfinite(result) or not 0.0 < result <= 1.0:
+        raise argparse.ArgumentTypeError("Turn speed must be a finite number in (0, 1].")
+    return result
+
+
 def parse_arguments(argv=None):
     parser = argparse.ArgumentParser(
         description="UDP command receiver with watchdog fail-safe (dry-run by default)."
@@ -177,6 +187,8 @@ def parse_arguments(argv=None):
     parser.add_argument("--host", default="0.0.0.0", help="Listen address; default: all interfaces")
     parser.add_argument("--port", type=validate_port, default=DEFAULT_PORT)
     parser.add_argument("--watchdog", type=validate_watchdog, default=0.5, metavar="SECONDS")
+    parser.add_argument("--turn-speed", type=validate_turn_speed, default=TURN_SPEED, metavar="SPEED",
+                        help="In-place rotation speed in (0, 1]; default: %(default).2f")
     parser.add_argument("--hardware", action="store_true",
                         help="Control real NVIDIA jetbot.Robot motors instead of dry-run simulation")
     parser.add_argument("--allow-legacy", action="store_true",
@@ -188,7 +200,7 @@ def run(argv=None, sock=None, receiver=None, poll_seconds=0.05):
     arguments = parse_arguments(argv)
     if receiver is None:
         drive = JetBotDrive() if arguments.hardware else DryRunDrive()
-        receiver = CommandReceiver(drive, arguments.watchdog)
+        receiver = CommandReceiver(drive, arguments.watchdog, turn_speed=arguments.turn_speed)
     sock = sock or socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     if not math.isfinite(poll_seconds) or poll_seconds <= 0:
         raise ValueError("Poll interval must be a finite positive number.")

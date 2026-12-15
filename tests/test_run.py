@@ -58,6 +58,30 @@ class GestureRunTests(unittest.TestCase):
         self.assertEqual(smoother.update("left"), "left")
         self.assertEqual(smoother.update("right"), "left")
         self.assertEqual(smoother.update("right"), "right")
+        smoother.reset()
+        self.assertEqual(smoother.update("stop"), "stop")
+
+    def test_commander_disarmed_blocks_motion_and_disarming_sends_stop_burst(self):
+        clock = FakeClock()
+        sender = RecordingSender()
+        commander = GestureCommander(sender, heartbeat_interval=0.1, stop_burst=3, clock=clock, armed=False)
+
+        self.assertFalse(commander.armed)
+        self.assertFalse(commander.update(Command(CommandName.FORWARD, 1)))
+        self.assertEqual(sender.sent, [])
+
+        # Arming allows movement on the next update.
+        self.assertTrue(commander.toggle_armed())
+        self.assertTrue(commander.update(Command(CommandName.LEFT, 1)))
+        self.assertEqual(sender.sent, [Command(CommandName.LEFT, 1)])
+
+        # Disarming immediately sends a 3-packet STOP burst and blocks further movement.
+        clock.advance(0.05)
+        self.assertFalse(commander.toggle_armed())
+        self.assertEqual(sender.sent[-3:], [Command(CommandName.STOP, None)] * 3)
+        clock.advance(0.2)
+        self.assertFalse(commander.update(Command(CommandName.RIGHT, 1)))
+        self.assertEqual(len(sender.sent), 4)
 
     def test_commander_sends_immediately_on_change_and_heartbeats_during_motion(self):
         clock = FakeClock()
@@ -126,10 +150,13 @@ class GestureRunTests(unittest.TestCase):
                 self.assertTrue(receiver.timed_out)
 
     def test_cli_defaults_and_overrides(self):
-        args = parse_arguments(["--host", "127.0.0.1", "--port", "55005", "--camera", "2", "--no-display"])
+        defaults = parse_arguments([])
+        self.assertFalse(defaults.armed)
+        args = parse_arguments(["--host", "127.0.0.1", "--port", "55005", "--camera", "2", "--armed", "--no-display"])
         self.assertEqual(args.host, "127.0.0.1")
         self.assertEqual(args.port, 55005)
         self.assertEqual(args.camera, 2)
+        self.assertTrue(args.armed)
         self.assertTrue(args.no_display)
 
     def test_normalize_landmarks_is_aspect_ratio_scale_and_translation_invariant(self):
