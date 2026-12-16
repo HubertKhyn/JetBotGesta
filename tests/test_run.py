@@ -7,7 +7,7 @@ from common.protocol import Command, CommandName, decode_packet
 from jetbot.controller import STOP, TURN_SPEED, MotorSpeeds
 from jetbot.receiver import CommandReceiver
 from pc.landmarks import normalize_landmarks
-from pc.run import GestureCommander, GestureSmoother, gesture_to_command, parse_arguments
+from pc.run import GestureCommander, GestureSmoother, compute_window_size, gesture_to_command, parse_arguments
 from pc.sender import CommandSender
 
 
@@ -152,12 +152,24 @@ class GestureRunTests(unittest.TestCase):
     def test_cli_defaults_and_overrides(self):
         defaults = parse_arguments([])
         self.assertFalse(defaults.armed)
-        args = parse_arguments(["--host", "127.0.0.1", "--port", "55005", "--camera", "2", "--armed", "--no-display"])
+        self.assertAlmostEqual(defaults.display_scale, 1.5)
+        self.assertFalse(defaults.fullscreen)
+        self.assertFalse(defaults.draw_landmarks)
+        args = parse_arguments([
+            "--host", "127.0.0.1", "--port", "55005", "--camera", "2",
+            "--armed", "--display-scale", "2.0", "--fullscreen", "--draw-landmarks", "--no-display",
+        ])
         self.assertEqual(args.host, "127.0.0.1")
         self.assertEqual(args.port, 55005)
         self.assertEqual(args.camera, 2)
         self.assertTrue(args.armed)
+        self.assertAlmostEqual(args.display_scale, 2.0)
+        self.assertTrue(args.fullscreen)
+        self.assertTrue(args.draw_landmarks)
         self.assertTrue(args.no_display)
+        self.assertEqual(compute_window_size(1280, 480, 1.5), (1920, 720))
+        with self.assertRaises(ValueError):
+            compute_window_size(1280, 480, 0)
 
     def test_normalize_landmarks_is_aspect_ratio_scale_and_translation_invariant(self):
         # Same physical hand shape in pixel coordinates placed inside a portrait

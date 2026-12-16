@@ -30,6 +30,8 @@ LOGGER = logging.getLogger("pc.run")
 
 DEFAULT_HOST = "10.251.168.130"
 DEFAULT_CAMERA_STREAM_PORT = 8080
+DEFAULT_DISPLAY_SCALE = 1.5
+WINDOW_NAME = "JetBot gesture control (UDP)"
 DEFAULT_MODEL_PATH = _SCRIPT_DIR / "gesture_model.joblib"
 LABELS = ("forward", "backward", "left", "right", "none")
 STOP_COMMAND = Command(CommandName.STOP, None)
@@ -263,7 +265,8 @@ def _compose_side_by_side(cv2, np, webcam_frame, fpv_frame, fpv_status):
         src_h, src_w = fpv_frame.shape[:2]
         target_w = max(1, int(round(src_w * (float(target_h) / float(src_h)))))
         right_panel = cv2.resize(fpv_frame, (target_w, target_h), interpolation=cv2.INTER_LINEAR)
-        cv2.putText(right_panel, "JetBot FPV", (10, 32), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 255), 2)
+        cv2.rectangle(right_panel, (0, 0), (target_w, 42), (0, 0, 0), -1)
+        cv2.putText(right_panel, "JetBot FPV", (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 255), 2)
     else:
         target_w = max(320, int(round(target_h * 4.0 / 3.0)))
         right_panel = np.zeros((target_h, target_w, 3), dtype=np.uint8)
@@ -277,6 +280,16 @@ def _compose_side_by_side(cv2, np, webcam_frame, fpv_frame, fpv_status):
             2,
         )
     return np.hstack((webcam_frame, right_panel))
+
+
+def compute_window_size(frame_width, frame_height, scale):
+    """Return scaled initial window dimensions (width, height) in pixels."""
+    if not math.isfinite(scale) or scale <= 0:
+        raise ValueError("Display scale must be a finite positive number.")
+    return (
+        max(1, int(round(frame_width * scale))),
+        max(1, int(round(frame_height * scale))),
+    )
 
 
 def _validate_port(value):
@@ -316,6 +329,12 @@ def parse_arguments(argv=None):
                         help="Start ARMED immediately (default in GUI mode is safe DISARMED; toggle with Space)")
     parser.add_argument("--jetbot-camera", default=None, metavar="URL|auto",
                         help="Show JetBot MJPEG FPV side-by-side ('auto' uses http://<host>:8080/stream.mjpg)")
+    parser.add_argument("--display-scale", type=positive_number, default=DEFAULT_DISPLAY_SCALE, metavar="FACTOR",
+                        help="Initial preview window scale factor (default: 1.5; resizable in WM, f=fullscreen)")
+    parser.add_argument("--fullscreen", action="store_true",
+                        help="Start preview window in fullscreen mode (toggle anytime with f)")
+    parser.add_argument("--draw-landmarks", action="store_true",
+                        help="Overlay MediaPipe 21-point hand skeleton on preview (toggle anytime with l)")
     parser.add_argument("--no-display", action="store_true", help="Run without OpenCV preview window")
     return parser.parse_args(argv)
 
@@ -351,6 +370,11 @@ def run_webcam(arguments):
         LOGGER.info("JetBot FPV viewer enabled: %s", fpv_url)
 
     initial_armed = arguments.armed or arguments.no_display
+    window_initialized = False
+    is_fullscreen = bool(arguments.fullscreen)
+    show_landmarks = bool(arguments.draw_landmarks)
+    mp_drawing = mp.solutions.drawing_utils
+    mp_hand_connections = mp.solutions.hands.HAND_CONNECTIONS
     with CommandSender(arguments.host, arguments.port) as sender:
         commander = GestureCommander(sender, heartbeat_interval=arguments.interval, armed=initial_armed)
         LOGGER.info(
@@ -392,23 +416,39 @@ def run_webcam(arguments):
                 commander.update(command)
 
                 if not arguments.no_display:
+                    if show_landmarks and result.multi_hand_landmarks:
+                        mp_drawing.draw_landmarks(
+                            frame,
+                            result.multi_hand_landmarks[0],
+                            mp_hand_connections,
+                        )
                     if commander.armed:
-                        status_text = "ARMED | CMD: {0} | stable={1}".format(command.name.value, stable_label)
+                        status_text = "ARMED | CMD: {0} ({1})".format(command.name.value, stable_label)
                         status_color = (0, 255, 0)
                     else:
-                        status_text = "DISARMED (Space=ARM) | preview={0}".format(stable_label)
+                        status_text = "DISARMED [Space=ARM] | {0}".format(stable_label)
                         status_color = (0, 0, 255)
-                    raw_text = "raw={0} ({1:.2f}) | UDP {2}:{3} (Space=ARM/DISARM, q=quit)".format(
+                    raw_text = "raw={0} ({1:.2f}) | {2}:{3} | l=skel f=full q=quit".format(
                         predicted_label, confidence, arguments.host, arguments.port
                     )
-                    cv2.putText(frame, status_text, (10, 38), cv2.FONT_HERSHEY_SIMPLEX, 0.85, status_color, 2)
-                    cv2.putText(frame, raw_text, (10, 72), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 0), 1)
+                    cv2.rectangle(frame, (0, 0), (frame_width, 78), (0, 0, 0), -1)
+                    cv2.putText(frame, status_text, (10, 32), cv2.FONT_HERSHEY_SIMPLEX, 0.8, status_color, 2)
+                    cv2.putText(frame, raw_text, (10, 62), cv2.FONT_HERSHEY_SIMPLEX, 0.50, (255, 255, 0), 1)
                     if fpv_reader is not None:
                         fpv_frame, fpv_status = fpv_reader.get_frame()
                         display_frame = _compose_side_by_side(cv2, np, frame, fpv_frame, fpv_status)
                     else:
                         display_frame = frame
-                    cv2.imshow("JetBot gesture control (UDP)", display_frame)
+                    if not window_initialized:
+                        window_flags = cv2.WINDOW_NORMAL | cv2.WINDOW_KEEPRATIO | cv2.WINDOW_GUI_NORMAL
+                        cv2.namedWindow(WINDOW_NAME, window_flags)
+                        disp_h, disp_w = display_frame.shape[:2]
+                        win_w, win_h = compute_window_size(disp_w, disp_h, arguments.display_scale)
+                        cv2.resizeWindow(WINDOW_NAME, win_w, win_h)
+                        if is_fullscreen:
+                            cv2.setWindowProperty(WINDOW_NAME, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
+                        window_initialized = True
+                    cv2.imshow(WINDOW_NAME, display_frame)
                     key = cv2.waitKey(1) & 0xFF
                     if key == ord("q"):
                         break
@@ -416,6 +456,16 @@ def run_webcam(arguments):
                         is_armed = commander.toggle_armed()
                         smoother.reset()
                         LOGGER.info("Control state changed: %s.", "ARMED" if is_armed else "DISARMED (STOP sent)")
+                    if key == ord("l"):
+                        show_landmarks = not show_landmarks
+                        LOGGER.info("Hand skeleton overlay: %s.", "ON" if show_landmarks else "OFF")
+                    if key == ord("f"):
+                        is_fullscreen = not is_fullscreen
+                        cv2.setWindowProperty(
+                            WINDOW_NAME,
+                            cv2.WND_PROP_FULLSCREEN,
+                            cv2.WINDOW_FULLSCREEN if is_fullscreen else cv2.WINDOW_NORMAL,
+                        )
         except KeyboardInterrupt:
             LOGGER.info("Keyboard interrupt: stopping.")
         finally:
