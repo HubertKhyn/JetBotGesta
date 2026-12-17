@@ -44,7 +44,7 @@ Výpočetně náročné zpracování obrazu a inference neuronových sítí prob
   - Běží na JetBotovi jako **samostatný proces** (pád kamery nemůže zablokovat UDP řízení ani watchdog).
   - Na PC běží neblokující MJPEG klient (`MjpegStreamReader`) držící vždy pouze nejnovější snímek (bez hromadění zpoždění), zobrazený side-by-side vedle webkamery v jednom nastavitelném okně (`f` = fullscreen).
 - **Volitelné vykreslení MediaPipe kostry ruky:** 21 bodů a spojnic přes `--draw-landmarks` nebo klávesou `l` za běhu.
-- **Plný dry-run režim bez robota:** celý UDP řetězec, watchdog i kamera lze testovat lokálně na `127.0.0.1` bez hardwaru (pokryto **42 unit testy**).
+- **Plný dry-run režim bez robota:** celý UDP řetězec, watchdog i kamera lze testovat lokálně na `127.0.0.1` bez hardwaru (pokryto **45 unit testy**).
 
 ### Mapování gest
 
@@ -61,29 +61,50 @@ Výpočetně náročné zpracování obrazu a inference neuronových sítí prob
 ## 2. Instalace a spuštění
 
 ### Požadavky
-- **PC:** Python 3.12 (doporučeno) + webkamera + balíčky z `pc/requirements.txt` (`mediapipe==0.10.21`, `scikit-learn==1.9.1`, `opencv-python`, `numpy`, `joblib`, `matplotlib`).
+- **PC:** **Python 3.12** (vyžadován CPython `3.11`–`3.12`, v repozitáři připnuto přes `.python-version` na `3.12`; Python `3.13+` není kompatibilní s připnutým `mediapipe==0.10.21` a `numpy==1.26.4`) + webkamera + balíčky z `pc/requirements.txt` (`mediapipe==0.10.21`, `scikit-learn==1.9.1`, `opencv-python`, `numpy`, `joblib`, `matplotlib`).
 - **JetBot:** Python 3.6.9 (standardní knihovna stačí pro dry-run; pro `--hardware` a `camera_stream.py` kontejner `jetbot_jupyter` s oficiálním balíčkem NVIDIA `jetbot` a OpenCV).
 
 ### Instalace na PC
 
+#### Varianta A — pomocí `uv` (doporučeno, funguje automaticky i na systémech s Pythonem 3.14)
+`uv` automaticky přečte soubor `.python-version` (`3.12`) a pokud Python 3.12 v systému chybí, samo si stáhne izolovaný interpret bez zásahu do systémového Pythonu:
+
 ```bash
 git clone https://github.com/HubertKhyn/JetBotGesta.git
 cd JetBotGesta
-python3 -m venv .venv
+uv venv .venv
+source .venv/bin/activate      # Fish: source .venv/bin/activate.fish | Windows: .venv\Scripts\activate
+uv pip install -r pc/requirements.txt
+```
+
+#### Varianta B — standardní `venv` + `pip` (vyžaduje již nainstalovaný Python 3.12)
+> **Pozor:** Nepoužívej obecné `python3 -m venv .venv`, pokud výchozí `python3` v systému ukazuje na Python `3.13` nebo `3.14` — instalace `mediapipe==0.10.21` a `numpy==1.26.4` v takovém prostředí selže.
+
+```bash
+# Linux / macOS:
+python3.12 -m venv .venv
 source .venv/bin/activate
+pip install -r pc/requirements.txt
+
+# Windows (Python Launcher):
+py -3.12 -m venv .venv
+.venv\Scripts\activate
 pip install -r pc/requirements.txt
 ```
 
+*(Pokud omylem spustíš `pc/run.py`, `pc/train.py` nebo `pc/extract_landmarks.py` mimo `.venv` pod nekompatibilním Pythonem, kontrola v `pc/env_check.py` program okamžitě zastaví s návodem na aktivaci `.venv`.)*
+
 ### A) Lokální test bez JetBota (Dry-run)
 
-V prvním terminálu spusť simulovaný přijímač (nevyžaduje hardware):
+V prvním terminálu spusť simulovaný přijímač (nevyžaduje hardware ani `.venv`):
 ```bash
 python3 jetbot/receiver.py --host 127.0.0.1
 ```
 
-Ve druhém terminálu spusť rozpoznávání gest z webkamery:
+Ve druhém terminálu **aktivuj `.venv`** a spusť rozpoznávání gest z webkamery:
 ```bash
-python3 pc/run.py --host 127.0.0.1 --draw-landmarks
+source .venv/bin/activate      # Windows: .venv\Scripts\activate
+python pc/run.py --host 127.0.0.1 --draw-landmarks
 ```
 
 ### B) Ostrý provoz s fyzickým JetBotem
@@ -102,9 +123,10 @@ python3 pc/run.py --host 127.0.0.1 --draw-landmarks
    ```
    *(Kontrola streamu v prohlížeči: `http://<IP_JETBOTA>:8080/`.)*
 
-3. **Na PC (z kořene `JetBotGesta/`):**
+3. **Na PC (z kořene `JetBotGesta/`, s aktivovaným `.venv`):**
    ```bash
-   python3 pc/run.py --host <IP_JETBOTA> --jetbot-camera auto --draw-landmarks
+   source .venv/bin/activate      # Windows: .venv\Scripts\activate
+   python pc/run.py --host <IP_JETBOTA> --jetbot-camera auto --draw-landmarks
    ```
 
 ### Ovládání okna na PC a užitečné přepínače
@@ -117,13 +139,13 @@ python3 pc/run.py --host 127.0.0.1 --draw-landmarks
 
 ### Přetrénování modelu (volitelné)
 
-Trénovací landmarky (`pc/gestures.csv`) i natrénovaný model (`pc/gesture_model.joblib`) jsou součástí repozitáře. Pro opětovné natrénování a 5-fold grupovanou validaci stačí:
+Trénovací landmarky (`pc/gestures.csv`) i natrénovaný model (`pc/gesture_model.joblib`) jsou součástí repozitáře. Pro opětovné natrénování a 5-fold grupovanou validaci (v aktivovaném `.venv`) stačí:
 ```bash
-python3 pc/train.py
+python pc/train.py
 ```
 Pokud máš lokálně složku `pc/dataset/<trida>/*.jpg` (v `.gitignore`), lze landmarky znovu vyextrahovat příkazem:
 ```bash
-python3 pc/extract_landmarks.py
+python pc/extract_landmarks.py
 ```
 
 ---
@@ -175,6 +197,7 @@ Projekt prakticky propojuje klíčová témata probíraná v podkladech předmě
 
 ```text
 JetBotGesta/
+├── .python-version           # Připnutí Pythonu 3.12 pro uv / pyenv na PC
 ├── common/
 │   └── protocol.py           # Verzovaný UDP protokol v1 (validace, serializace JSON)
 ├── jetbot/
@@ -182,6 +205,7 @@ JetBotGesta/
 │   ├── receiver.py           # UDP přijímač, session lock, 500ms watchdog (--hardware)
 │   └── camera_stream.py      # Samostatný MJPEG HTTP server pro FPV kameru (Python 3.6+)
 ├── pc/
+│   ├── env_check.py          # Kontrola verze Pythonu (3.11–3.12) a aktivního .venv
 │   ├── landmarks.py          # Sdílená izotropní normalizace 21 MediaPipe bodů
 │   ├── extract_landmarks.py  # Extrakce + SHA-256 deduplikace datasetu do CSV
 │   ├── train.py              # Trénink MLPClassifier + 5-fold StratifiedGroupKFold
@@ -194,7 +218,7 @@ JetBotGesta/
 │   ├── test_protocol.py      # Testy UDP protokolu a validace
 │   ├── test_receiver.py      # Testy watchdogu, session locku, JetBotDrive, --turn-speed
 │   ├── test_sender.py        # Testy vysílače a auto-stop
-│   ├── test_run.py           # Testy vyhlazování, ARM/DISARM, normalizace a loopbacku
+│   ├── test_run.py           # Testy vyhlazování, ARM/DISARM, normalizace, env_check a loopbacku
 │   └── test_camera_stream.py # End-to-end testy MJPEG serveru a MjpegStreamReaderu
 └── docs/
     ├── DRY_RUN.md            # Dokumentace dry-run provozu a ověřených testů
@@ -213,7 +237,7 @@ python3 -m unittest discover -v
 uvx ruff check .
 ```
 
-- **42 unit testů** pokrývá protokol, watchdog, zámek relace, `ARM/DISARM`, invarianci normalizace landmarků (poměr stran, posun, měřítko, 45° natočení), ochranu proti stínění balíčku `jetbot` i end-to-end MJPEG streaming.
+- **45 unit testů** pokrývá protokol, watchdog, zámek relace, `ARM/DISARM`, invarianci normalizace landmarků (poměr stran, posun, měřítko, 45° natočení), kontrolu PC prostředí (`env_check`), ochranu proti stínění balíčku `jetbot` i end-to-end MJPEG streaming.
 
 ---
 
