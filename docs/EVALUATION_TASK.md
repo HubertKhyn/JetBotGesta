@@ -11,7 +11,7 @@ Tento dokument je připravený jako zadání pro kolegu (případně pro jeho AI
 - **Aktuální stav ML pipeline:**
   - `pc/landmarks.py` – sdílená funkce `normalize_landmarks(hand_landmarks, width, height)` (63 příznaků: izotropní převod `(p.x * w, p.y * h, p.z * w)`, posun zápěstí do počátku, dělení maximální euklidovskou vzdáleností).
   - `pc/extract_landmarks.py` – extrakce MediaPipe landmarků do `pc/gestures.csv` (1 944 čistých vzorků po SHA-256 deduplikaci 67 přesných kopií; hlavička `label,group_id,f0,...,f62`).
-  - `pc/train.py` – trénuje `MLPClassifier(hidden_layer_sizes=(64, 32), max_iter=500, random_state=42)` (**6 309 parametrů**: `63*64 + 64 + 64*32 + 32 + 32*5 + 5`), vyhodnocuje 5-fold `StratifiedGroupKFold` a ukládá `pc/gesture_model.joblib`.
+  - `pc/train.py` – trénuje `MLPClassifier(hidden_layer_sizes=(64, 32), max_iter=500, random_state=42)` (**6 341 parametrů**: `63*64 + 64 + 64*32 + 32 + 32*5 + 5`), vyhodnocuje 5-fold `StratifiedGroupKFold` a ukládá `pc/gesture_model.joblib`.
   - `pc/run.py` – živá detekce z webkamery (`--confidence 0.8`, `--window 7` majority vote) a odesílání UDP příkazů přes `pc/sender.py`.
 - **Problém pro Slide 7 (*Shrnutí a dosažené metriky neuronových sítí*):**
   - Stávající 5-fold CV na `pc/gestures.csv` dává `1.000` (100 %), protože zdrojový Kaggle dataset obsahuje velmi podobné sekvenční snímky několika málo rukou.

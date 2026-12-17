@@ -44,7 +44,7 @@ Výpočetně náročné zpracování obrazu a inference neuronových sítí prob
   - Běží na JetBotovi jako **samostatný proces** (pád kamery nemůže zablokovat UDP řízení ani watchdog).
   - Na PC běží neblokující MJPEG klient (`MjpegStreamReader`) držící vždy pouze nejnovější snímek (bez hromadění zpoždění), zobrazený side-by-side vedle webkamery v jednom nastavitelném okně (`f` = fullscreen).
 - **Volitelné vykreslení MediaPipe kostry ruky:** 21 bodů a spojnic přes `--draw-landmarks` nebo klávesou `l` za běhu.
-- **Plný dry-run režim bez robota:** celý UDP řetězec, watchdog i kamera lze testovat lokálně na `127.0.0.1` bez hardwaru (pokryto **45 unit testy**).
+- **Plný dry-run režim bez robota:** celý UDP řetězec, watchdog i kamera lze testovat lokálně na `127.0.0.1` bez hardwaru (pokryto **57 unit testy**).
 
 ### Mapování gest
 
@@ -148,6 +148,15 @@ Pokud máš lokálně složku `pc/dataset/<trida>/*.jpg` (v `.gitignore`), lze l
 python pc/extract_landmarks.py
 ```
 
+### Nezávislá evaluace na živé webkameře a generování grafů
+
+Pro sběr nezávislé testovací sady (surové MediaPipe landmarky bez zásahu do trénovacích dat) a vygenerování grafů pro prezentaci (v aktivovaném `.venv`):
+```bash
+python pc/collect_eval.py
+python pc/evaluate.py --benchmark-frames 200
+```
+Skript `pc/evaluate.py` uloží 300 DPI grafy v češtině do `docs/figures/` a číselný report do `docs/METRICS_SUMMARY.md` (pro offline běh bez kamery lze použít `--no-camera`).
+
 ---
 
 ## 3. Použité neuronové sítě a technologie z předmětu (UAI/682)
@@ -188,8 +197,9 @@ Projekt prakticky propojuje klíčová témata probíraná v podkladech předmě
 
 ### D) Vyhodnocovací metriky (`Lesson_09`)
 
-- V `pc/train.py` vyhodnocujeme **Accuracy, Precision, Recall, F1-score a Confusion Matrix (matici záměn)** z out-of-fold predikcí.
-- Protože sekvenční fotky v Kaggle datasetu vykazují velmi vysokou podobnost (grupovaná 5-fold CV = `1.000`), je pro objektivní hodnocení připravena samostatná **cross-subject evaluace na nezávislé webkameře** + měření latence/FPS a export grafů pro prezentaci (viz `docs/EVALUATION_TASK.md`).
+- V `pc/train.py` vyhodnocujeme **Accuracy, Precision, Recall, F1-score a Confusion Matrix (matici záměn)** z out-of-fold predikcí (grupovaná 5-fold CV na Kaggle datasetu = `1.000`).
+- Na nezávislé cross-subject testovací sadě z živé webkamery (`pc/eval_gestures.csv`, 200 vzorků, 40 na třídu) dosahuje `MLPClassifier(64, 32)` přesnosti **82,5 %** (Macro F1 `0,830`) u surového `argmax` a **78,5 %** při produkčním prahu `> 0,8 → STOP` (kde podíl chybných pohybů *false motion* klesá na **3,0 %** a recall bezpečného `STOP` roste ze 70,0 % na **87,5 %**).
+- Celkové ML zpracování jednoho snímku na CPU (Intel Core i7-13650HX) zabere v průměru **9,55 ms** (MediaPipe Hands `9,24 ms` + normalizace a MLP `0,31 ms`, p95 `15,02 ms`; teoretický limit **104,7 FPS**, reálná kamera `16,6 FPS`). Podrobnosti a 300 DPI grafy jsou v `docs/METRICS_SUMMARY.md` a `docs/figures/`.
 
 ---
 
@@ -209,9 +219,12 @@ JetBotGesta/
 │   ├── landmarks.py          # Sdílená izotropní normalizace 21 MediaPipe bodů
 │   ├── extract_landmarks.py  # Extrakce + SHA-256 deduplikace datasetu do CSV
 │   ├── train.py              # Trénink MLPClassifier + 5-fold StratifiedGroupKFold
+│   ├── collect_eval.py       # Interaktivní sběr nezávislé testovací sady z webkamery
+│   ├── evaluate.py           # Cross-subject evaluace, srovnání klasifikátorů, benchmark a grafy
 │   ├── sender.py             # Trvalá UDP relace (CommandSender) + testovací CLI
 │   ├── run.py                # Živá webkamera, ARM/DISARM (Space), kostra, FPV HUD
 │   ├── gestures.csv          # Extrahované a vyčištěné landmarky (1 944 vzorků)
+│   ├── eval_gestures.csv     # Nezávislá cross-subject evaluační sada (200 vzorků, surové landmarky)
 │   ├── gesture_model.joblib  # Natrénovaný MLPClassifier (scikit-learn 1.9.1)
 │   └── requirements.txt      # Připnuté závislosti pro PC prostředí
 ├── tests/
@@ -219,11 +232,14 @@ JetBotGesta/
 │   ├── test_receiver.py      # Testy watchdogu, session locku, JetBotDrive, --turn-speed
 │   ├── test_sender.py        # Testy vysílače a auto-stop
 │   ├── test_run.py           # Testy vyhlazování, ARM/DISARM, normalizace, env_check a loopbacku
+│   ├── test_evaluation.py    # Testy sběru surových landmarků, prahování a pomocných metrik
 │   └── test_camera_stream.py # End-to-end testy MJPEG serveru a MjpegStreamReaderu
 └── docs/
     ├── DRY_RUN.md            # Dokumentace dry-run provozu a ověřených testů
     ├── JETBOT_WORKFLOW.md    # Pracovní postup Git + sparse-checkout na JetBotovi
-    └── EVALUATION_TASK.md    # Zadání nezávislé evaluace a grafů pro Slide 7
+    ├── EVALUATION_TASK.md    # Zadání nezávislé evaluace a grafů pro Slide 7
+    ├── METRICS_SUMMARY.md    # Naměřené metriky, srovnání klasifikátorů a benchmark latence
+    └── figures/              # 300 DPI české grafy pro prezentaci (4× PNG)
 ```
 
 ---
@@ -237,7 +253,7 @@ python3 -m unittest discover -v
 uvx ruff check .
 ```
 
-- **45 unit testů** pokrývá protokol, watchdog, zámek relace, `ARM/DISARM`, invarianci normalizace landmarků (poměr stran, posun, měřítko, 45° natočení), kontrolu PC prostředí (`env_check`), ochranu proti stínění balíčku `jetbot` i end-to-end MJPEG streaming.
+- **57 unit testů** pokrývá protokol, watchdog, zámek relace, `ARM/DISARM`, invarianci normalizace landmarků (poměr stran, posun, měřítko, 45° natočení), kontrolu PC prostředí (`env_check`), evaluační pipeline (`collect_eval`, prahování, výpočet parametrů a latence), ochranu proti stínění balíčku `jetbot` i end-to-end MJPEG streaming.
 
 ---
 
@@ -248,5 +264,5 @@ uvx ruff check .
 | **2** | Cíle semestrálního projektu | Bezdrátové ovládání JetBota gesty rukou s minimálním zpožděním, fail-safe watchdogem a živým FPV náhledem. |
 | **3** | Použité neuronové sítě | Dvoustupňová pipeline: MediaPipe Hands (CNN BlazePalm + 2.5D regresor 21 bodů, TFLite) + `MLPClassifier(64, 32)` (6 341 parametrů, ReLU/Softmax, Adam, Cross-Entropy). |
 | **4–6** | Postup implementace | Architektura offloading PC ↔ JetBot, UDP protokol v1 + 500ms watchdog, oprava chyby poměru stran (`pc/landmarks.py`), oddělený MJPEG FPV stream + `Space` ARM/DISARM, sparse-checkout nasazení. |
-| **7** | Shrnutí a dosažené metriky | 5-fold `StratifiedGroupKFold` + nezávislá cross-subject confusion matrix, křivka `loss_curve_`, porovnání klasifikátorů a měření latence/FPS (`docs/EVALUATION_TASK.md`). |
+| **7** | Shrnutí a dosažené metriky | Nezávislá cross-subject evaluace (`82,5 %` argmax / `78,5 %` při prahu `> 0,8`, jen `3,0 %` chybných pohybů), `MLP` 6,7–52,6× rychlejší než baseline, ML latence `9,55 ms` (viz `docs/METRICS_SUMMARY.md` a `docs/figures/*.png`). |
 | **8** | Živá ukázka vyvinutého řešení | Spuštění `receiver.py --hardware` + `camera_stream.py` + `pc/run.py --jetbot-camera auto --draw-landmarks --fullscreen`; ukázka `Space` (ARM/DISARM) a 500ms fail-safe watchdogu (+ záložní video). |
