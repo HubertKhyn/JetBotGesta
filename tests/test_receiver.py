@@ -234,6 +234,25 @@ class ReceiverTests(unittest.TestCase):
         sock.close.assert_called_once_with()
         self.assertEqual(receiver.drive.stop_requests, 2)
 
+    def test_unbound_windows_socket_oserror_on_getsockname_still_binds(self):
+        receiver = CommandReceiver(RecordingDrive(), watchdog_seconds=0.5, clock=self.clock)
+        sock = Mock()
+        # Simulate Windows Winsock WinError 10022 before bind(), then valid address after bind().
+        sock.getsockname.side_effect = [OSError(10022, "Invalid argument"), ("127.0.0.1", 5005)]
+        sock.recvfrom.side_effect = KeyboardInterrupt
+        self.assertEqual(run(["--host", "127.0.0.1"], sock=sock, receiver=receiver), 0)
+        sock.bind.assert_called_once_with(("127.0.0.1", 5005))
+        sock.close.assert_called_once_with()
+
+    def test_udp_connection_reset_on_windows_does_not_crash_receiver(self):
+        receiver = CommandReceiver(RecordingDrive(), watchdog_seconds=0.5, clock=self.clock)
+        sock = Mock()
+        sock.getsockname.return_value = ("127.0.0.1", 5005)
+        sock.recvfrom.side_effect = [ConnectionResetError(10054, "Reset"), KeyboardInterrupt]
+        self.assertEqual(run(["--host", "127.0.0.1"], sock=sock, receiver=receiver), 0)
+        self.assertEqual(sock.recvfrom.call_count, 2)
+        sock.close.assert_called_once_with()
+
     def test_legacy_text_cannot_start_movement(self):
         self.assertFalse(self.command(session="legacy"))
         self.assert_stopped_with_cleared_session()

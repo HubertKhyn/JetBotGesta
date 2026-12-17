@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from common.protocol import Command, CommandName, decode_packet
 from jetbot.controller import STOP, TURN_SPEED, MotorSpeeds
 from jetbot.receiver import CommandReceiver
+from pc.env_check import check_pc_ml_environment
 from pc.landmarks import normalize_landmarks
 from pc.run import GestureCommander, GestureSmoother, compute_window_size, gesture_to_command, parse_arguments
 from pc.sender import CommandSender
@@ -219,6 +220,53 @@ class GestureRunTests(unittest.TestCase):
             normalize_landmarks(sample, 0, 480)
         with self.assertRaises(ValueError):
             normalize_landmarks(sample, 640, -1)
+
+    def test_pc_ml_environment_rejects_python_314_and_310(self):
+        for bad_version in ((3, 14, 10), (3, 13, 0), (3, 10, 12)):
+            with self.assertRaisesRegex(RuntimeError, "Unsupported Python"):
+                check_pc_ml_environment(
+                    required_modules=(),
+                    version_info=bad_version,
+                    executable="/usr/bin/python3",
+                )
+
+    def test_pc_ml_environment_reports_missing_packages_and_missing_mp_solutions(self):
+        def fake_missing_importer(name):
+            raise ImportError(name)
+
+        with self.assertRaisesRegex(RuntimeError, "Missing required PC package"):
+            check_pc_ml_environment(
+                required_modules=("cv2", "mediapipe"),
+                version_info=(3, 12, 14),
+                executable="/usr/bin/python3.12",
+                import_module=fake_missing_importer,
+            )
+
+        def fake_modern_mediapipe_importer(name):
+            if name == "mediapipe":
+                return SimpleNamespace(__version__="0.10.32")
+            return SimpleNamespace()
+
+        with self.assertRaisesRegex(RuntimeError, "mp\\.solutions"):
+            check_pc_ml_environment(
+                required_modules=("cv2", "mediapipe"),
+                version_info=(3, 12, 14),
+                executable="/usr/bin/python3.12",
+                import_module=fake_modern_mediapipe_importer,
+            )
+
+    def test_pc_ml_environment_accepts_python_312_with_valid_modules(self):
+        fake_modules = {
+            "cv2": SimpleNamespace(__version__="4.11.0"),
+            "mediapipe": SimpleNamespace(__version__="0.10.21", solutions=SimpleNamespace()),
+        }
+        loaded = check_pc_ml_environment(
+            required_modules=("cv2", "mediapipe"),
+            version_info=(3, 12, 14),
+            executable="/repo/.venv/bin/python",
+            import_module=fake_modules.__getitem__,
+        )
+        self.assertIn("mediapipe", loaded)
 
 
 if __name__ == "__main__":

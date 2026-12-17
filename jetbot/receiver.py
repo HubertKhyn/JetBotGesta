@@ -196,22 +196,26 @@ def parse_arguments(argv=None):
     return parser.parse_args(argv)
 
 
+def _is_socket_bound(sock):
+    try:
+        return sock.getsockname()[1] != 0
+    except OSError:
+        # Windows (Winsock) raises WinError 10022 (WSAEINVAL) on unbound sockets.
+        return False
+
+
 def run(argv=None, sock=None, receiver=None, poll_seconds=0.05):
     arguments = parse_arguments(argv)
     if receiver is None:
         drive = JetBotDrive() if arguments.hardware else DryRunDrive()
         receiver = CommandReceiver(drive, arguments.watchdog, turn_speed=arguments.turn_speed)
-    sock = sock or socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     if not math.isfinite(poll_seconds) or poll_seconds <= 0:
         raise ValueError("Poll interval must be a finite positive number.")
+    created_sock = sock is None
+    if created_sock:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     # A single empty receive must not postpone the watchdog beyond its deadline.
     poll_seconds = min(poll_seconds, arguments.watchdog / 2.0)
-    if sock.getsockname()[1] == 0:
-        sock.bind((arguments.host, arguments.port))
-    sock.settimeout(poll_seconds)
-    mode = "HARDWARE MOTORS ENABLED" if arguments.hardware else "DRY-RUN ONLY"
-    LOGGER.info("Ready: %s, listening on udp://%s:%d, watchdog %.2fs.",
-                mode, sock.getsockname()[0], sock.getsockname()[1], arguments.watchdog)
 
     previous_sigterm = None
     installed_sigterm = False
@@ -222,12 +226,23 @@ def run(argv=None, sock=None, receiver=None, poll_seconds=0.05):
         installed_sigterm = True
 
     try:
+        if created_sock or not _is_socket_bound(sock):
+            sock.bind((arguments.host, arguments.port))
+        sock.settimeout(poll_seconds)
+        bound_host, bound_port = sock.getsockname()
+        mode = "HARDWARE MOTORS ENABLED" if arguments.hardware else "DRY-RUN ONLY"
+        LOGGER.info("Ready: %s, listening on udp://%s:%d, watchdog %.2fs.",
+                    mode, bound_host, bound_port, arguments.watchdog)
         while True:
             try:
                 payload, address = sock.recvfrom(MAX_PACKET_SIZE + 1)
                 envelope = decode_packet(payload, allow_text=arguments.allow_legacy)
                 receiver.receive(envelope, address)
             except socket.timeout:
+                pass
+            except ConnectionResetError:
+                # Windows Winsock can raise WinError 10054 on unconnected UDP sockets
+                # after ICMP Port Unreachable; ignore and keep listening.
                 pass
             except ProtocolError as error:
                 LOGGER.warning("Discarded invalid packet from %s: %s", address, error)

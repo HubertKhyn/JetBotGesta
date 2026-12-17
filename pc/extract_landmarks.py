@@ -6,14 +6,12 @@ import hashlib
 import sys
 from pathlib import Path
 
-import cv2
-import mediapipe as mp
-
 _SCRIPT_DIR = Path(__file__).resolve().parent
 _REPO_ROOT = _SCRIPT_DIR.parent
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
+from pc.env_check import ensure_pc_ml_environment  # noqa: E402
 from pc.landmarks import normalize_landmarks  # noqa: E402
 
 LABELS = ("forward", "backward", "left", "right", "none")
@@ -27,6 +25,10 @@ def _file_sha256(path):
 
 
 def main():
+    ensure_pc_ml_environment(required_modules=("cv2", "mediapipe"))
+    import cv2
+    import mediapipe as mp
+
     hands = mp.solutions.hands.Hands(
         static_image_mode=True,
         max_num_hands=1,

@@ -23,6 +23,7 @@ if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
 from common.protocol import DEFAULT_PORT, Command, CommandName  # noqa: E402
+from pc.env_check import ensure_pc_ml_environment  # noqa: E402
 from pc.landmarks import normalize_landmarks  # noqa: E402
 from pc.sender import CommandSender, positive_number  # noqa: E402
 
@@ -340,6 +341,7 @@ def parse_arguments(argv=None):
 
 
 def run_webcam(arguments):
+    ensure_pc_ml_environment()
     import cv2
     import joblib
     import mediapipe as mp

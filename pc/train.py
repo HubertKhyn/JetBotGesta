@@ -1,25 +1,34 @@
 #!/usr/bin/env python3
 """Train the gesture MLP classifier and evaluate with grouped 5-fold CV."""
 
+import sys
 from pathlib import Path
 
-import joblib
-import numpy as np
-from sklearn.metrics import classification_report, confusion_matrix
-from sklearn.model_selection import StratifiedGroupKFold, cross_val_predict
-from sklearn.neural_network import MLPClassifier
-
 _SCRIPT_DIR = Path(__file__).resolve().parent
+_REPO_ROOT = _SCRIPT_DIR.parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from pc.env_check import ensure_pc_ml_environment  # noqa: E402
+
 CSV_PATH = _SCRIPT_DIR / "gestures.csv"
 MODEL_PATH = _SCRIPT_DIR / "gesture_model.joblib"
 LABELS = ("forward", "backward", "left", "right", "none")
 
 
 def build_classifier():
+    from sklearn.neural_network import MLPClassifier
+
     return MLPClassifier(hidden_layer_sizes=(64, 32), max_iter=500, random_state=42)
 
 
 def main():
+    ensure_pc_ml_environment(required_modules=("joblib", "numpy", "sklearn"))
+    import joblib
+    import numpy as np
+    from sklearn.metrics import classification_report, confusion_matrix
+    from sklearn.model_selection import StratifiedGroupKFold, cross_val_predict
+
     data = np.loadtxt(CSV_PATH, delimiter=",", skiprows=1)
     y = data[:, 0].astype(int)
     groups = data[:, 1].astype(int)
