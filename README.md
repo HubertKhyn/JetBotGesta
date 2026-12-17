@@ -92,7 +92,7 @@ py -3.12 -m venv .venv
 pip install -r pc/requirements.txt
 ```
 
-*(Pokud omylem spustíš `pc/run.py`, `pc/train.py` nebo `pc/extract_landmarks.py` mimo `.venv` pod nekompatibilním Pythonem, kontrola v `pc/env_check.py` program okamžitě zastaví s návodem na aktivaci `.venv`.)*
+*(Pokud omylem spustíš `pc/run.py`, `pc/train.py`, `pc/extract_landmarks.py`, `pc/collect_eval.py` nebo `pc/evaluate.py` mimo `.venv` pod nekompatibilním Pythonem, kontrola v `pc/env_check.py` program okamžitě zastaví s návodem na aktivaci `.venv`.)*
 
 ### A) Lokální test bez JetBota (Dry-run)
 
@@ -193,7 +193,7 @@ Projekt prakticky propojuje klíčová témata probíraná v podkladech předmě
 
 - **Edge zařízení (NVIDIA Jetson Nano / JetBot):** čtyřjádrové ARM CPU + 128jádrové Maxwell GPU v Docker kontejneru `jetbot_jupyter`. Zajišťuje hardwarové řízení I2C motorů (`Adafruit_MotorHAT`), čtení CSI kamery přes ISP/GStreamer (`nvarguscamerasrc` + paměť `NVMM` + `nvvidconv`) a bezpečnostní 500ms watchdog.
 - **Architektura offloading (PC + Edge):** výpočet MediaPipe + MLP běží na CPU notebooku. Pro lehký MLP s 6 341 parametry a MediaPipe TFLite (XNNPACK) je CPU ideální — přesun malých tenzorů přes sběrnici na GPU by přidal vyšší latenci než samotný výpočet.
-- **Nasazení na Edge přes Git sparse-checkout:** JetBot má omezenou SD kartu a starší Git (`2.17.1`), proto využívá non-cone sparse-checkout pouze adresářů `/common/**` a `/jetbot/**` s read-only deploy klíčem (viz `docs/JETBOT_WORKFLOW.md`).
+- **Nasazení na Edge přes Git sparse-checkout:** JetBot má omezenou SD kartu a starší Git (`2.17.1`), proto využívá non-cone sparse-checkout pouze adresářů `/common/**` a `/jetbot/**` s read-only deploy klíčem.
 
 ### D) Vyhodnocovací metriky (`Lesson_09`)
 
@@ -207,7 +207,9 @@ Projekt prakticky propojuje klíčová témata probíraná v podkladech předmě
 
 ```text
 JetBotGesta/
+├── .gitignore                # Ignorované soubory (.venv, __pycache__, pc/dataset/, .env)
 ├── .python-version           # Připnutí Pythonu 3.12 pro uv / pyenv na PC
+├── pyproject.toml            # Konfigurace linteru Ruff (kompatibilita s Pythonem 3.6 na JetBotovi)
 ├── common/
 │   └── protocol.py           # Verzovaný UDP protokol v1 (validace, serializace JSON)
 ├── jetbot/
@@ -235,9 +237,6 @@ JetBotGesta/
 │   ├── test_evaluation.py    # Testy sběru surových landmarků, prahování a pomocných metrik
 │   └── test_camera_stream.py # End-to-end testy MJPEG serveru a MjpegStreamReaderu
 └── docs/
-    ├── DRY_RUN.md            # Dokumentace dry-run provozu a ověřených testů
-    ├── JETBOT_WORKFLOW.md    # Pracovní postup Git + sparse-checkout na JetBotovi
-    ├── EVALUATION_TASK.md    # Zadání nezávislé evaluace a grafů pro Slide 7
     ├── METRICS_SUMMARY.md    # Naměřené metriky, srovnání klasifikátorů a benchmark latence
     └── figures/              # 300 DPI české grafy pro prezentaci (4× PNG)
 ```
@@ -263,6 +262,8 @@ uvx ruff check .
 |---:|---|---|
 | **2** | Cíle semestrálního projektu | Bezdrátové ovládání JetBota gesty rukou s minimálním zpožděním, fail-safe watchdogem a živým FPV náhledem. |
 | **3** | Použité neuronové sítě | Dvoustupňová pipeline: MediaPipe Hands (CNN BlazePalm + 2.5D regresor 21 bodů, TFLite) + `MLPClassifier(64, 32)` (6 341 parametrů, ReLU/Softmax, Adam, Cross-Entropy). |
-| **4–6** | Postup implementace | Architektura offloading PC ↔ JetBot, UDP protokol v1 + 500ms watchdog, oprava chyby poměru stran (`pc/landmarks.py`), oddělený MJPEG FPV stream + `Space` ARM/DISARM, sparse-checkout nasazení. |
+| **4** | Postup implementace | 5krokový chronologický postup vývoje + architektura offloading PC ↔ JetBot. |
+| **5** | Data, normalizace a shortcut learning | SHA-256 deduplikace (67 kopií), zrcadlení, `StratifiedGroupKFold`, oprava chyby poměru stran (`pc/landmarks.py`) + screenshot HUDu. |
+| **6** | UDP protokol, bezpečnost a FPV přenos | UDP protokol v1 + 500ms watchdog, `ARM/DISARM` (`Space`), oddělený MJPEG FPV stream, sparse-checkout nasazení + fotka JetBota. |
 | **7** | Shrnutí a dosažené metriky | Nezávislá cross-subject evaluace (`82,5 %` argmax / `78,5 %` při prahu `> 0,8`, jen `3,0 %` chybných pohybů), `MLP` 6,7–52,6× rychlejší než baseline, ML latence `9,55 ms` (viz `docs/METRICS_SUMMARY.md` a `docs/figures/*.png`). |
-| **8** | Živá ukázka vyvinutého řešení | Spuštění `receiver.py --hardware` + `camera_stream.py` + `pc/run.py --jetbot-camera auto --draw-landmarks --fullscreen`; ukázka `Space` (ARM/DISARM) a 500ms fail-safe watchdogu (+ záložní video). |
+| **8** | Živá ukázka vyvinutého řešení | Spuštění `receiver.py --hardware` + `camera_stream.py` + `pc/run.py --jetbot-camera auto --draw-landmarks --fullscreen`; slalom mezi překážkami, promítaný HUD, ukázka `Space` (ARM/DISARM) a 500ms fail-safe watchdogu. |
